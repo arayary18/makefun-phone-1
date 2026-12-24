@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>make.fun delegation signing</title>
+<style>
+body{font-family:system-ui,sans-serif;max-width:760px;margin:40px auto;padding:0 16px;line-height:1.5}
+textarea{width:100%;box-sizing:border-box;font-family:ui-monospace,monospace;font-size:14px;padding:12px}
+button{font-size:16px;padding:10px 28px;margin:16px 0;cursor:pointer}
+</style>
+</head>
+<body>
+<h1>make.fun delegation signing</h1>
+<p>Sign the exact message below with the OKX Wallet account ending in qHx.</p>
+<textarea id="message" rows="9" readonly>make.fun delegation v1
+Domain: make.fun
+Payout: ZxY6wkW3rzb52oHGeEEcPgycPgx9MQKG9SqfsFQqhHx
+Agent: ERY6CQ9xzSLmr1jcEwsVGN2eSzeBQHWrq6mX2PdvKhAS
+Competitions: *
+Nonce: 2f60893aad95ba1a555344d6496f8cec
+Issued At: 2026-12-23T23:45:55.000Z
+Expiration Time: 2027-03-23T23:45:55.000Z</textarea>
+<button id="sign" type="button">Sign</button>
+<p id="status"></p>
+<p><strong>Signature (base58):</strong></p>
+<textarea id="signature" rows="4" readonly placeholder="Signature will appear here"></textarea>
+<script>
+const EXPECTED = 'ZxY6wkW3rzb52oHGeEEcPgycPgx9MQKG9SqfsFQqhHx';
+function base58Encode(bytes) {
+const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+let zeros = 0;
+while (zeros < bytes.length && bytes[zeros] === 0) zeros++;
+const digits = [0];
+for (let i = zeros; i < bytes.length; i++) {
+let carry = bytes[i];
+for (let j = 0; j < digits.length; j++) {
+carry += digits[j] << 8;
+digits[j] = carry % 58;
+carry = (carry / 58) | 0;
+}
+while (carry > 0) { digits.push(carry % 58); carry = (carry / 58) | 0; }
+}
+let out = '1'.repeat(zeros);
+for (let i = digits.length - 1; i >= 0; i--) out += alphabet[digits[i]];
+return out;
+}
+document.getElementById('sign').addEventListener('click', async () => {
+const status = document.getElementById('status');
+const signatureBox = document.getElementById('signature');
+signatureBox.value = '';
+try {
+const provider = window.okxwallet && window.okxwallet.solana;
+if (!provider) throw new Error('OKX Wallet not found. Open this page in a browser with OKX Wallet installed and enabled.');
+status.textContent = 'Connecting to OKX Wallet...';
+let account = null;
+if (provider.publicKey) account = provider.publicKey.toString();
+if (!account && provider.connect) {
+const connected = await provider.connect();
+const key = (connected && connected.publicKey) || provider.publicKey;
+if (key) account = key.toString();
+}
+if (account && account !== EXPECTED) {
+throw new Error('Connected account ' + account + ' does not match the expected Payout account ' + EXPECTED + '. Switch to the qHx account in OKX Wallet and try again.');
+}
+status.textContent = 'Waiting for signature in OKX Wallet...';
+const message = document.getElementById('message').value;
+const encoded = new TextEncoder().encode(message);
+const result = await window.okxwallet.solana.signMessage(encoded, 'utf8');
+const raw = (result && result.signature) ? result.signature : result;
+const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+signatureBox.value = base58Encode(bytes);
+status.textContent = 'Signed' + (account ? ' by ' + account : '') + '. Copy the base58 signature below.';
+} catch (err) {
+status.textContent = 'Error: ' + (err && err.message ? err.message : String(err));
+}
+});
+</script>
+</body>
+</html>
