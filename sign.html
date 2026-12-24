@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>make.fun delegation signing v2</title>
+<title>make.fun delegation signing v3 envelope</title>
 <style>
 body{font-family:system-ui,sans-serif;max-width:760px;margin:40px auto;padding:0 16px;line-height:1.5}
 textarea{width:100%;box-sizing:border-box;font-family:ui-monospace,monospace;font-size:14px;padding:12px}
@@ -12,8 +12,8 @@ label{font-weight:bold;display:block;margin-top:16px}
 </style>
 </head>
 <body>
-<h1>make.fun delegation signing v2</h1>
-<p>Sign the exact message below with the OKX Wallet account ending in qHx.</p>
+<h1>make.fun delegation signing v3 envelope</h1>
+<p>Sign the Solana offchain envelope of the exact message below with the OKX Wallet account ending in qHx.</p>
 <textarea id="message" rows="9" readonly>make.fun delegation v1
 Domain: make.fun
 Payout: ZxY6wkW3rzb52oHGeEEcPgycPgx9MQKG9SqfsFQqhHx
@@ -32,10 +32,12 @@ Expiration Time: 2027-03-23T23:45:55.000Z</textarea>
 <textarea id="signature" rows="4" readonly placeholder="Base58 signature will appear here"></textarea>
 <label for="signature64">Signature (base64)</label>
 <textarea id="signature64" rows="4" readonly placeholder="Base64 signature will appear here"></textarea>
+<label for="ocms">OCMS_BASE64</label>
+<textarea id="ocms" rows="8" readonly placeholder="OCMS_BASE64 will appear here"></textarea>
 <script>
 const EXPECTED = 'ZxY6wkW3rzb52oHGeEEcPgycPgx9MQKG9SqfsFQqhHx';
+const ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 function base58Encode(bytes) {
-const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 let zeros = 0;
 while (zeros < bytes.length && bytes[zeros] === 0) zeros++;
 const digits = [0];
@@ -49,8 +51,26 @@ carry = (carry / 58) | 0;
 while (carry > 0) { digits.push(carry % 58); carry = (carry / 58) | 0; }
 }
 let out = '1'.repeat(zeros);
-for (let i = digits.length - 1; i >= 0; i--) out += alphabet[digits[i]];
+for (let i = digits.length - 1; i >= 0; i--) out += ALPHABET[digits[i]];
 return out;
+}
+function base58Decode(text) {
+let zeros = 0;
+while (zeros < text.length && text[zeros] === '1') zeros++;
+const bytes = [0];
+for (let i = zeros; i < text.length; i++) {
+const value = ALPHABET.indexOf(text[i]);
+if (value < 0) throw new Error('Invalid base58 character: ' + text[i]);
+let carry = value;
+for (let j = 0; j < bytes.length; j++) {
+carry += bytes[j] * 58;
+bytes[j] = carry & 0xff;
+carry >>= 8;
+}
+while (carry > 0) { bytes.push(carry & 0xff); carry >>= 8; }
+}
+const body = text.length === zeros ? [] : bytes.reverse();
+return new Uint8Array(zeros + body.length).map((_, i) => i < zeros ? 0 : body[i - zeros]);
 }
 function base64Encode(bytes) {
 let binary = '';
@@ -59,16 +79,42 @@ binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
 }
 return btoa(binary);
 }
+function concatBytes(parts) {
+let length = 0;
+for (const part of parts) length += part.length;
+const out = new Uint8Array(length);
+let offset = 0;
+for (const part of parts) { out.set(part, offset); offset += part.length; }
+return out;
+}
+function buildEnvelope(messageBytes, pubkeyBytes) {
+if (pubkeyBytes.length !== 32) throw new Error('Pubkey must be 32 bytes, got ' + pubkeyBytes.length);
+const prefix = new TextEncoder().encode('solana offchain');
+const lengthLE = new Uint8Array([messageBytes.length & 0xff, (messageBytes.length >> 8) & 0xff]);
+return concatBytes([
+new Uint8Array([0xff]),
+prefix,
+new Uint8Array([0]),
+new Uint8Array(32),
+new Uint8Array([0]),
+new Uint8Array([1]),
+pubkeyBytes,
+lengthLE,
+messageBytes
+]);
+}
 document.getElementById('sign').addEventListener('click', async () => {
 const status = document.getElementById('status');
 const pubkeyBox = document.getElementById('pubkey');
 const siglenBox = document.getElementById('siglen');
 const signatureBox = document.getElementById('signature');
 const signature64Box = document.getElementById('signature64');
+const ocmsBox = document.getElementById('ocms');
 pubkeyBox.value = '';
 siglenBox.value = '';
 signatureBox.value = '';
 signature64Box.value = '';
+ocmsBox.value = '';
 try {
 const provider = window.okxwallet && window.okxwallet.solana;
 if (!provider) throw new Error('OKX Wallet not found. Open this page in a browser with OKX Wallet installed and enabled.');
@@ -85,16 +131,19 @@ pubkeyBox.value = account;
 if (account !== EXPECTED) {
 throw new Error('PUBKEY ' + account + ' does not match the expected ' + EXPECTED + '. Switch to the qHx account in OKX Wallet and try again.');
 }
-status.textContent = 'PUBKEY verified. Waiting for signature in OKX Wallet...';
 const message = document.getElementById('message').value;
-const encoded = new TextEncoder().encode(message);
-const result = await window.okxwallet.solana.signMessage(encoded, 'utf8');
+const messageBytes = new TextEncoder().encode(message);
+const envelope = buildEnvelope(messageBytes, base58Decode(EXPECTED));
+status.textContent = 'PUBKEY verified. Waiting for OKX Wallet to sign the ' + envelope.length + '-byte envelope...';
+const result = await window.okxwallet.solana.signMessage(envelope, 'utf8');
 const raw = (result && result.signature) ? result.signature : result;
-const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
-siglenBox.value = String(bytes.length);
-signatureBox.value = base58Encode(bytes);
-signature64Box.value = base64Encode(bytes);
-status.textContent = 'Signed by ' + account + '. Copy PUBKEY, SIGLEN, and the base58/base64 signatures below.';
+const signature = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+if (signature.length !== 64) throw new Error('Expected a 64-byte signature, got ' + signature.length);
+siglenBox.value = String(signature.length);
+signatureBox.value = base58Encode(signature);
+signature64Box.value = base64Encode(signature);
+ocmsBox.value = base64Encode(concatBytes([new Uint8Array([1]), signature, envelope]));
+status.textContent = 'Signed envelope by ' + account + '. Copy OCMS_BASE64 below.';
 } catch (err) {
 status.textContent = 'Error: ' + (err && err.message ? err.message : String(err));
 }
